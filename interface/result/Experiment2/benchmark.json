@@ -1,6 +1,5 @@
 {
   "id": "Experiment2",
-  "release": "Formal experiment",
   "name": "Particle Identification via dE/dx",
   "category": "Physics agent benchmark",
   "description": "Estimate per-event energy loss from repeated detector measurements and classify the particle species.",

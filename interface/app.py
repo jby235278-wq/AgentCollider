@@ -125,12 +125,6 @@ def load_json(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def project_label(experiment_id: str) -> str:
-    config = load_json(RESULTS_DIR / experiment_id / "benchmark.json")
-    release = config.get("release", "Benchmark")
-    return f"{release} - {config['name']}"
-
-
 @st.cache_data(show_spinner=False)
 def load_experiment(experiment_id: str):
     base = RESULTS_DIR / experiment_id
@@ -267,12 +261,11 @@ if not experiment_ids:
 with st.sidebar:
     st.markdown("### PhysArena")
     experiment_id = st.selectbox(
-        "Benchmark project",
+        "Benchmark release",
         experiment_ids,
-        format_func=project_label,
+        format_func=lambda value: load_json(RESULTS_DIR / value / "benchmark.json")["name"],
     )
-    selected_config = load_json(RESULTS_DIR / experiment_id / "benchmark.json")
-    st.caption(selected_config.get("release", "Benchmark results"))
+    st.caption("Formal experiment results")
 
 config, scores, breakdown, runs = load_experiment(experiment_id)
 normalized = normalized_breakdown(config, breakdown)
