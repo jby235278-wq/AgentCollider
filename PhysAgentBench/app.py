@@ -35,7 +35,7 @@ DIMENSION_LABELS = {
 }
 
 
-st.set_page_config(page_title="Agent Benchmark Developer", page_icon="AB", layout="wide", initial_sidebar_state="expanded")
+st.set_page_config(page_title="PhysArena Developer", page_icon="PA", layout="wide", initial_sidebar_state="expanded")
 
 
 def apply_styles() -> None:
@@ -362,7 +362,7 @@ try:
 except ValueError as exc:
     st.error(str(exc))
     st.stop()
-st.markdown('<div class="product">Agent Benchmark Developer</div>', unsafe_allow_html=True)
+st.markdown('<div class="product">PhysArena Developer</div>', unsafe_allow_html=True)
 st.markdown('<div class="subtitle">Configure a task, select agents, run isolated trials, and compare outputs and scores.</div>', unsafe_allow_html=True)
 
 task_left, data_right = st.columns([1, 1.08], gap="large")

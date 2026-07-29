@@ -1,6 +1,6 @@
-# AgentCollider
+# PhysArena
 
-AgentCollider is a Streamlit interface package for a physics-focused AI Agent benchmark.
+PhysArena is a Streamlit interface package for a physics-focused AI Agent benchmark.
 It contains two applications:
 
 - A public dashboard for browsing formal benchmark scores and dimension-level results.
@@ -9,7 +9,7 @@ It contains two applications:
 ## Project structure
 
 ```text
-AgentCollider-GitHub/
+PhysArena/
 |-- .streamlit/config.toml
 |-- interface/                 # Public result dashboard
 |   |-- app.py

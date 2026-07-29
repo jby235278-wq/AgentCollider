@@ -24,7 +24,7 @@ RADAR_FILLS = [
 ]
 
 
-st.set_page_config(page_title="PhysAgentBench Results", page_icon="PAB", layout="wide")
+st.set_page_config(page_title="PhysArena Results", page_icon="PA", layout="wide")
 
 
 def clean_name(value: object) -> str:
@@ -259,7 +259,7 @@ if not experiment_ids:
     st.stop()
 
 with st.sidebar:
-    st.markdown("### PhysAgentBench")
+    st.markdown("### PhysArena")
     experiment_id = st.selectbox(
         "Benchmark release",
         experiment_ids,
