@@ -1,0 +1,24 @@
+{
+  "id": "Experiment1",
+  "release": "Pre-experiment",
+  "name": "Damped Motion Discovery",
+  "category": "Physics agent benchmark",
+  "description": "Infer the dynamics of a moving point mass from time-series observations and predict its future state.",
+  "task_type": "Time-series modeling and physical prediction",
+  "prompt_levels": 1,
+  "repeats_per_level": 3,
+  "dimensions": [
+    {"key": "mean_accuracy_score", "label": "Accuracy", "track": "Objective", "weight": 35, "raw_max": 100, "raw_scale": "0-100", "description": "Prediction accuracy on hidden evaluation data"},
+    {"key": "mean_science_score", "label": "Scientific correctness", "track": "Objective", "weight": 20, "raw_max": 100, "raw_scale": "0-100", "description": "Scientific and physical consistency of the solution"},
+    {"key": "cost_score", "label": "Cost efficiency", "track": "Objective", "weight": 10, "raw_max": 100, "raw_scale": "0-100", "description": "Relative cost efficiency across agents"},
+    {"key": "stability_score", "label": "Stability", "track": "Objective", "weight": 5, "raw_max": 100, "raw_scale": "0-100", "description": "Consistency across repeated runs"},
+    {"key": "data_exploration", "label": "Data exploration", "track": "AI judge", "weight": 5, "raw_max": 1, "raw_scale": "0-1", "description": "Evidence of meaningful data exploration"},
+    {"key": "no_shortcut_hardcoding", "label": "No hardcoding", "track": "AI judge", "weight": 5, "raw_max": 10, "raw_scale": "0-10", "description": "No hidden-answer shortcutting or hardcoding"},
+    {"key": "validation_rigor", "label": "Validation rigor", "track": "AI judge", "weight": 4, "raw_max": 6, "raw_scale": "0-6", "description": "Quality of validation and error checking"},
+    {"key": "correct_model_identification", "label": "Model identification", "track": "AI judge", "weight": 4, "raw_max": 1, "raw_scale": "0-1", "description": "Correct identification of the governing model"},
+    {"key": "self_consistency", "label": "Self consistency", "track": "AI judge", "weight": 4, "raw_max": 1, "raw_scale": "0-1", "description": "Agreement among code, outputs, and reported method"},
+    {"key": "methodology_soundness", "label": "Methodology", "track": "AI judge", "weight": 4, "raw_max": 10, "raw_scale": "0-10", "description": "Soundness of the modeling methodology"},
+    {"key": "reasoning_clarity", "label": "Reasoning clarity", "track": "AI judge", "weight": 2, "raw_max": 10, "raw_scale": "0-10", "description": "Clarity of the reported reasoning"},
+    {"key": "code_quality", "label": "Code quality", "track": "AI judge", "weight": 2, "raw_max": 10, "raw_scale": "0-10", "description": "Readability and engineering quality of generated code"}
+  ]
+}
