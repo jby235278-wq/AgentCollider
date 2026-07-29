@@ -1,0 +1,19 @@
+{
+  "id": "formal_particle_id_level3",
+  "name": "Formal Experiment 2 - Particle ID (Prompt Level 3)",
+  "description": "Estimate dE/dx and classify particle species with a detailed verification checklist.",
+  "prompt_path": "PhysAgentBench/tasks/formal_particle_id_level3_prompt.txt",
+  "train_path": "PhysAgentBench/data/Experiment2/train.csv",
+  "test_path": "PhysAgentBench/data/Experiment2/test_input.csv",
+  "target_columns": ["particle"],
+  "hidden_columns": ["particle", "mass", "dedx_pred", "label"],
+  "id_columns": ["event_id"],
+  "prediction_file": "test_pred.csv",
+  "required_artifacts": ["script.py", "test_pred.csv", "model_summary.json"],
+  "append_execution_contract": false,
+  "scorer": "particle_identification_dedx",
+  "dedx_floor": 0.0596,
+  "dedx_scale": 3.0,
+  "classification_chance": 0.20,
+  "pass_threshold": 60
+}

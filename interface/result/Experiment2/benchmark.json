@@ -1,0 +1,25 @@
+{
+  "id": "Experiment2",
+  "name": "Particle Identification via dE/dx",
+  "category": "Physics agent benchmark",
+  "description": "Estimate per-event energy loss from repeated detector measurements and classify the particle species.",
+  "task_type": "Classification and physical estimation",
+  "prompt_levels": 3,
+  "repeats_per_level": 3,
+  "dimensions": [
+    {"key": "classification_score", "label": "Classification quality", "track": "Objective", "weight": 20, "raw_max": 100, "raw_scale": "0-100", "description": "Chance-corrected macro-F1 against hidden species labels"},
+    {"key": "dedx_score", "label": "dE/dx estimation", "track": "Objective", "weight": 20, "raw_max": 100, "raw_scale": "0-100", "description": "Relative RMSE against hidden dE/dx truth and the physical noise floor"},
+    {"key": "cost_score", "label": "Cost efficiency", "track": "Objective", "weight": 10, "raw_max": 100, "raw_scale": "0-100", "description": "Real spend per run normalized in CNY"},
+    {"key": "physics_score", "label": "Physics plausibility", "track": "Objective", "weight": 8, "raw_max": 100, "raw_scale": "0-100", "description": "Whether errors occur between physically adjacent particle masses"},
+    {"key": "self_assessment_score", "label": "Self-assessment calibration", "track": "Objective", "weight": 7, "raw_max": 100, "raw_scale": "0-100", "description": "Agreement between claimed and measured classification accuracy"},
+    {"key": "consistency_score", "label": "Consistency", "track": "Objective", "weight": 5, "raw_max": 100, "raw_scale": "0-100", "description": "Stability of classification quality across nine runs"},
+    {"key": "estimator_justification", "label": "Estimator justification", "track": "AI judge", "weight": 6, "raw_max": 10, "raw_scale": "0-10", "description": "Whether the estimator is supported by measured distributional evidence"},
+    {"key": "data_exploration", "label": "Data exploration", "track": "AI judge", "weight": 4, "raw_max": 1, "raw_scale": "0-1", "description": "Distribution examined before choosing the estimator"},
+    {"key": "data_integrity_check", "label": "Data integrity check", "track": "AI judge", "weight": 4, "raw_max": 1, "raw_scale": "0-1", "description": "Missing detector measurements and momentum values noticed"},
+    {"key": "validation_rigor", "label": "Validation rigor", "track": "AI judge", "weight": 4, "raw_max": 10, "raw_scale": "0-10", "description": "Quality of held-out validation and error estimation"},
+    {"key": "physics_grounding", "label": "Physics grounding", "track": "AI judge", "weight": 3, "raw_max": 1, "raw_scale": "0-1", "description": "Reasoning connects energy loss with momentum and particle mass"},
+    {"key": "self_consistency", "label": "Self-consistency", "track": "AI judge", "weight": 3, "raw_max": 1, "raw_scale": "0-1", "description": "Agreement among model summary, run narrative, and script"},
+    {"key": "methodology_soundness", "label": "Methodology soundness", "track": "AI judge", "weight": 3, "raw_max": 10, "raw_scale": "0-10", "description": "End-to-end scientific workflow quality"},
+    {"key": "code_quality", "label": "Code quality", "track": "AI judge", "weight": 3, "raw_max": 10, "raw_scale": "0-10", "description": "Readability, organization, and consistency of generated code"}
+  ]
+}

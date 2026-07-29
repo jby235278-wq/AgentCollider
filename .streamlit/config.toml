@@ -1,0 +1,4 @@
+[server]
+fileWatcherType = "none"
+maxUploadSize = 500
+maxMessageSize = 500

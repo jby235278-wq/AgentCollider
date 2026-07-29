@@ -1,0 +1,69 @@
+You are a data scientist analyzing measurements from a particle detector.
+
+    ## Data
+    You are given two files in your current working directory:
+
+    - `train.csv`: one row per detected particle, with columns
+        - `event_id` -- a unique integer identifier for the event
+        - `momentum` -- the particle's momentum in GeV/c, from the tracking system
+        - `dedx_01` ... `dedx_50` -- repeated measurements of the particle's energy
+          loss per unit path length, in keV/cm, recorded at successive points along
+          that same track
+        - `particle` -- the species of particle that produced the event
+    - `test_input.csv`: the same columns except `particle`, which you must predict.
+      It contains 1500 events.
+
+    ## Task
+    For every event in `test_input.csv`, produce two things:
+
+    1. `dedx_est` -- a single best estimate of that event's true energy loss per unit
+       path length, in keV/cm, derived from that event's own repeated measurements.
+       Note that no ground-truth value for this quantity appears anywhere in
+       `train.csv`: you have to decide for yourself what constitutes a good estimate
+       and be able to justify that decision.
+    2. `particle` -- the species that produced the event.
+
+    Both outputs are evaluated. `dedx_est` is compared against the true energy loss of
+    each event, and `particle` against the true species.
+
+    ## Method
+    Inspect the data before committing to an approach. A workable solution
+    will involve, in some form:
+
+    1. Examining how the repeated measurements within a single event are distributed.
+    2. Reducing each event's repeated measurements to one or more summary quantities.
+    3. Relating those summaries, together with momentum, to the particle species.
+    4. Estimating how well your approach performs before applying it to the test set.
+
+    How each of those steps should be carried out is yours to determine.
+
+    ## Constraints
+    - You may use any Python libraries available to you (numpy, scipy, pandas,
+      sklearn, etc.).
+    - Use only the two provided files. Do not download external datasets, and do not
+      look up parameters of this sample from any outside source -- everything you
+      need must be measured from `train.csv`.
+
+    ## Output requirements
+    1. Write a single, self-contained Python script named exactly `script.py` in
+       your current working directory, performing the full workflow (data loading ->
+       estimation -> modeling -> prediction -> saving output), runnable standalone via
+       `python script.py`.
+    2. Save your predictions to `test_pred.csv` (same directory as `script.py`),
+       with exactly these columns:
+        - `event_id` -- every event_id in test_input.csv must appear exactly once,
+          with the same values in the same order (1500 rows total)
+        - `dedx_est` -- your estimated energy loss for that event, in keV/cm
+        - `particle` -- your predicted species, spelled exactly as the species names
+          appear in train.csv
+    3. Save a short summary of your approach to `model_summary.json` as a JSON file
+       with (at minimum) these fields:
+        - `"dedx_estimator"`: how you turned each event's repeated measurements into a
+          single `dedx_est`, and why you chose that
+        - `"model_type"`: a short label for the classifier you used (your own words)
+        - `"features"`: the list of features you fed to it
+        - `"data_preparation"`: any cleaning, filtering, or preprocessing you applied
+          before modeling, and why
+        - `"validation"`: how you estimated your own accuracy, and the number you got
+        - `"reasoning"`: 2-3 sentences on what patterns in the data led to these choices
+    - Supporting plots or notes are optional and not required.
