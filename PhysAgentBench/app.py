@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import hmac
 import json
+import os
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -40,6 +42,31 @@ DIMENSION_LABELS = {
 
 
 st.set_page_config(page_title="PhysArena Developer", page_icon="PA", layout="wide", initial_sidebar_state="expanded")
+
+PUBLIC_RESULTS_URL = os.environ.get("PHYSARENA_PUBLIC_URL", "https://physarena.onrender.com")
+
+
+def require_developer_access() -> None:
+    configured_password = os.environ.get("PHYSARENA_DEV_PASSWORD", "")
+    if not configured_password:
+        st.error("Developer access is not configured. Set PHYSARENA_DEV_PASSWORD on the server.")
+        st.link_button("Open public results", PUBLIC_RESULTS_URL, width="stretch")
+        st.stop()
+    if st.session_state.get("developer_authenticated"):
+        return
+
+    st.markdown("### Developer access")
+    st.caption("Sign in to run Agents and inspect private benchmark jobs.")
+    with st.form("developer_login"):
+        password = st.text_input("Access password", type="password")
+        submitted = st.form_submit_button("Sign in", type="primary", width="stretch")
+    st.link_button("Open public results", PUBLIC_RESULTS_URL, width="stretch")
+    if submitted:
+        if hmac.compare_digest(password, configured_password):
+            st.session_state["developer_authenticated"] = True
+            st.rerun()
+        st.error("Incorrect access password.")
+    st.stop()
 
 
 def apply_styles() -> None:
@@ -417,6 +444,7 @@ def render_results(results: list[dict[str, Any]]) -> None:
 
 
 apply_styles()
+require_developer_access()
 tasks = discover_tasks()
 statuses = agent_status()
 if not tasks:
@@ -424,6 +452,11 @@ if not tasks:
     st.stop()
 
 with st.sidebar:
+    st.link_button("Public results", PUBLIC_RESULTS_URL, width="stretch")
+    if st.button("Sign out", width="stretch"):
+        st.session_state.pop("developer_authenticated", None)
+        st.rerun()
+    st.divider()
     st.markdown("### Run setup")
     manifest_upload = st.file_uploader("Task manifest (JSON)", type="json", key="task_manifest")
     uploaded_task_id = None

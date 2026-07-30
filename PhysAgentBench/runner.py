@@ -33,14 +33,14 @@ BASE_ENV_KEYS = [
     "COMSPEC",
 ]
 AGENT_ENV_KEYS = {
-    "codex": [],
+    "codex": ["OPENAI_API_KEY", "OPENAI_BASE_URL"],
     "qwen": ["OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_MODEL", "DASHSCOPE_API_KEY"],
     "claude": ["ANTHROPIC_API_KEY"],
     "kimi": ["MOONSHOT_API_KEY"],
     "codebuddy": ["CODEBUDDY_API_KEY", "CODEBUDDY_INTERNET_ENVIRONMENT"],
 }
 REQUIRED_ENV = {
-    "codex": None,
+    "codex": "OPENAI_API_KEY",
     "qwen": "DASHSCOPE_API_KEY",
     "claude": "ANTHROPIC_API_KEY",
     "kimi": "MOONSHOT_API_KEY",

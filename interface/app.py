@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -350,6 +351,8 @@ with st.sidebar:
         format_func=lambda value: load_json(RESULTS_DIR / value / "benchmark.json")["name"],
     )
     st.caption("Formal experiment results")
+    developer_url = os.environ.get("PHYSARENA_DEVELOPER_URL", "https://physarena-developer.onrender.com")
+    st.link_button("Developer workspace", developer_url, width="stretch")
 
 config, scores, breakdown, runs = load_experiment(experiment_id)
 normalized = normalized_breakdown(config, breakdown)
