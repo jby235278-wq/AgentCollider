@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
+import plotly.graph_objects as go
 import streamlit as st
 
 
@@ -17,13 +18,12 @@ sys.path.insert(0, str(WORKSPACE))
 from PhysAgentBench.runner import (  # noqa: E402
     DEFAULT_SCORE_WEIGHTS,
     agent_status,
+    get_job_status,
     list_batches,
     load_batch,
     new_batch_dir,
-    prepare_run,
-    run_agent,
     save_batch_metadata,
-    score_run,
+    start_batch_job,
 )
 
 
@@ -32,6 +32,10 @@ DIMENSION_LABELS = {
     "dedx_score": "dE/dx estimation",
     "physics_score": "Physics plausibility",
     "self_assessment_score": "Self-assessment calibration",
+    "accuracy": "Accuracy",
+    "coverage": "Prediction coverage",
+    "output_validity": "Output validity",
+    "artifacts": "Required artifacts",
 }
 
 
@@ -76,6 +80,17 @@ def apply_styles() -> None:
           [data-testid="stFileUploader"] section * { color: #1f2937 !important; }
           [data-testid="stFileUploader"] section button, [data-testid="stFileUploader"] section button * { color: #f8fafc !important; }
           [data-testid="stAlert"] p, [data-testid="stCaptionContainer"] p { color: #334155 !important; }
+          [data-testid="stButton"] button { background: #fff !important; color: #172033 !important; border: 1px solid #64748b !important; }
+          [data-testid="stButton"] button[kind="primary"] { background: #be123c !important; color: #fff !important; border-color: #9f1239 !important; }
+          [data-testid="stMain"] [data-testid="stButton"] button[kind="primary"] p { color: #fff !important; }
+          [data-testid="stButton"] button:disabled { background: #e2e8f0 !important; color: #64748b !important; border-color: #cbd5e1 !important; }
+          [data-testid="stMain"] [data-testid="stMultiSelect"] [data-baseweb="tag"] {
+            background: #dbeafe !important; border: 1px solid #2563eb !important;
+          }
+          [data-testid="stMain"] [data-testid="stMultiSelect"] [data-baseweb="tag"] * {
+            color: #1e3a8a !important; -webkit-text-fill-color: #1e3a8a !important;
+          }
+          [data-testid="stSidebar"] [data-testid="stCheckbox"] label span { color: #f8fafc !important; }
           @media (max-width: 1200px) {
             [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] > [data-testid="stLayoutWrapper"] > [data-testid="stHorizontalBlock"] {
               flex-wrap: wrap;
@@ -121,6 +136,7 @@ def normalize_task(raw: dict[str, Any]) -> dict[str, Any]:
         spec["_prompt_source"] = "task JSON"
     spec["target_columns"] = [str(column) for column in spec.get("target_columns", [])]
     spec["hidden_columns"] = [str(column) for column in spec.get("hidden_columns", spec["target_columns"])]
+    spec["scoring_columns"] = [str(column) for column in spec.get("scoring_columns", spec["target_columns"])]
     spec["id_columns"] = [str(column) for column in spec.get("id_columns", [])]
     spec["prediction_file"] = str(spec.get("prediction_file") or "test_pred.csv")
     required = spec.get("required_artifacts") or spec.get("required_deliverables") or [spec["prediction_file"]]
@@ -136,7 +152,12 @@ def resolve_workspace_path(value: str) -> Path:
     return path if path.is_absolute() else (WORKSPACE / path).resolve()
 
 
-def load_data(spec: dict[str, Any], train_upload, test_upload) -> tuple[pd.DataFrame, pd.DataFrame]:
+def load_data(
+    spec: dict[str, Any],
+    train_upload,
+    evaluation_upload,
+    truth_upload,
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame | None]:
     if train_upload is not None:
         train = pd.read_csv(train_upload)
     elif spec.get("train_path"):
@@ -144,40 +165,67 @@ def load_data(spec: dict[str, Any], train_upload, test_upload) -> tuple[pd.DataF
     else:
         raise ValueError("Upload a training CSV or provide train_path in the task JSON.")
 
-    if test_upload is not None:
-        test = pd.read_csv(test_upload)
+    if evaluation_upload is not None:
+        evaluation = pd.read_csv(evaluation_upload)
     elif spec.get("test_path"):
-        test = pd.read_csv(resolve_workspace_path(str(spec["test_path"])))
+        evaluation = pd.read_csv(resolve_workspace_path(str(spec["test_path"])))
     else:
         raise ValueError("Upload an evaluation-input CSV or provide test_path in the task JSON.")
-    return train, test
+
+    if truth_upload is not None:
+        ground_truth = pd.read_csv(truth_upload)
+    elif spec.get("ground_truth_path"):
+        ground_truth = pd.read_csv(resolve_workspace_path(str(spec["ground_truth_path"])))
+    else:
+        ground_truth = None
+    return train, evaluation, ground_truth
 
 
 def validate_data(
     train: pd.DataFrame,
-    test: pd.DataFrame,
+    evaluation: pd.DataFrame,
+    ground_truth: pd.DataFrame | None,
     target_columns: list[str],
     id_columns: list[str],
-    expected_hidden_columns: list[str],
+    scoring_columns: list[str],
 ) -> tuple[list[dict[str, str]], bool, bool]:
-    hidden_columns = [column for column in expected_hidden_columns if column in test.columns]
-    missing_hidden_columns = [column for column in expected_hidden_columns if column not in test.columns]
+    missing_scoring_columns = (
+        list(scoring_columns)
+        if ground_truth is None
+        else [column for column in scoring_columns if column not in ground_truth.columns]
+    )
+    missing_truth_ids = (
+        list(id_columns)
+        if ground_truth is None
+        else [column for column in id_columns if column not in ground_truth.columns]
+    )
     checks = [
         {"Check": "Training rows", "Status": str(len(train)) if len(train) else "Missing"},
-        {"Check": "Evaluation rows", "Status": str(len(test)) if len(test) else "Missing"},
+        {"Check": "Agent evaluation rows", "Status": str(len(evaluation)) if len(evaluation) else "Missing"},
         {"Check": "Target columns", "Status": ", ".join(target_columns) if target_columns else "Missing"},
         {
-            "Check": "Automatic scoring",
-            "Status": "Ready" if not missing_hidden_columns else "Unavailable: missing " + ", ".join(missing_hidden_columns),
+            "Check": "Hidden scoring truth",
+            "Status": (
+                "Ready"
+                if ground_truth is not None and not missing_scoring_columns and not missing_truth_ids
+                else "Unavailable: upload truth with " + ", ".join(dict.fromkeys(id_columns + scoring_columns))
+            ),
         },
         {"Check": "Identifier columns", "Status": ", ".join(id_columns) if id_columns else "Row order"},
     ]
     targets_available = bool(target_columns) and all(column in train.columns for column in target_columns)
-    identifiers_available = all(column in train.columns and column in test.columns for column in id_columns)
-    agent_columns = [column for column in test.columns if column not in hidden_columns]
+    identifiers_available = all(column in train.columns and column in evaluation.columns for column in id_columns)
+    agent_columns = list(evaluation.columns)
     checks.append({"Check": "Agent input columns", "Status": ", ".join(agent_columns) if agent_columns else "Missing"})
-    execution_ready = bool(len(train) and len(test) and targets_available and identifiers_available and agent_columns)
-    scoring_ready = execution_ready and bool(expected_hidden_columns) and not missing_hidden_columns
+    execution_ready = bool(len(train) and len(evaluation) and targets_available and identifiers_available and agent_columns)
+    scoring_ready = bool(
+        execution_ready
+        and ground_truth is not None
+        and len(ground_truth)
+        and scoring_columns
+        and not missing_scoring_columns
+        and not missing_truth_ids
+    )
     return checks, execution_ready, scoring_ready
 
 
@@ -209,19 +257,26 @@ def result_label(result: dict[str, Any]) -> str:
 
 
 def result_rows(results: list[dict[str, Any]]) -> pd.DataFrame:
+    dimension_keys = list(
+        dict.fromkeys(
+            key
+            for result in results
+            for key in ((result.get("score") or {}).get("dimensions") or {})
+        )
+    )
     rows = []
     for result in results:
         score = result.get("score") or {}
         dimensions = score.get("dimensions") or {}
         row = {
             "Run": result_label(result),
-            "Overall": score.get("overall_score"),
+            "Single-run score": score.get("overall_score"),
             "Passed": score.get("passed"),
             "Runtime (s)": result.get("log", {}).get("elapsed_sec"),
             "Exit code": result.get("log", {}).get("return_code"),
         }
-        for key, label in DIMENSION_LABELS.items():
-            row[label] = dimensions.get(key)
+        for key in dimension_keys:
+            row[DIMENSION_LABELS.get(key, key.replace("_", " ").title())] = dimensions.get(key)
         rows.append(row)
     return pd.DataFrame(rows)
 
@@ -238,7 +293,7 @@ def render_results(results: list[dict[str, Any]]) -> None:
     m1, m2, m3, m4 = st.columns(4)
     m1.metric("Runs", len(results))
     m2.metric("Completed", f"{completed} / {len(results)}")
-    m3.metric("Average score", f"{sum(scores) / len(scores):.1f} / 100" if scores else "Pending truth")
+    m3.metric("Average single-run score", f"{sum(scores) / len(scores):.1f} / 100" if scores else "Pending truth")
     m4.metric("Total runtime", f"{sum(runtimes):.1f}s")
 
     if not scored:
@@ -262,6 +317,46 @@ def render_results(results: list[dict[str, Any]]) -> None:
             if column not in {"Run", "Passed", "Exit code"}
         },
     )
+    if scored:
+        score_scopes = {result["score"].get("score_scope") for result in scored}
+        if "single_run_objective" in score_scopes:
+            st.info(
+                "This is a single-run objective diagnostic, not the published PhysArena composite score. "
+                "The published score additionally requires cost normalization, repeat consistency and AI-judge "
+                "scoring across the complete run matrix."
+            )
+        else:
+            st.info("Scores on this page are per-run task diagnostics and are not published leaderboard aggregates.")
+        figure = go.Figure()
+        for index, result in enumerate(scored):
+            dimensions = result["score"].get("dimensions") or {}
+            available = [(key, value) for key, value in dimensions.items() if value is not None]
+            if not available:
+                continue
+            labels = [DIMENSION_LABELS.get(key, key.replace("_", " ").title()) for key, _ in available]
+            values = [float(value) for _, value in available]
+            figure.add_trace(
+                go.Scatterpolar(
+                    r=values + values[:1],
+                    theta=labels + labels[:1],
+                    fill="toself",
+                    name=result_label(result),
+                    opacity=0.58,
+                )
+            )
+        figure.update_layout(
+            height=470,
+            paper_bgcolor="#ffffff",
+            font={"color": "#172033"},
+            polar={
+                "bgcolor": "#ffffff",
+                "radialaxis": {"range": [0, 100], "gridcolor": "#cbd5e1", "tickfont": {"color": "#334155"}},
+                "angularaxis": {"gridcolor": "#cbd5e1", "tickfont": {"color": "#172033"}},
+            },
+            legend={"font": {"color": "#172033"}},
+            margin={"l": 55, "r": 55, "t": 35, "b": 35},
+        )
+        st.plotly_chart(figure, width="stretch", config={"displayModeBar": False, "responsive": True})
 
     labels = [result_label(result) for result in results]
     selected_label = st.selectbox("Inspect run", labels, key="inspect_run")
@@ -288,6 +383,8 @@ def render_results(results: list[dict[str, Any]]) -> None:
         st.markdown("#### Score details")
         if not score:
             st.info("Automatic scoring is waiting for the hidden evaluation truth CSV.")
+        elif score.get("published_score_compatible") is False:
+            st.caption("Score scope: single-run diagnostic; not directly comparable with the published leaderboard.")
         metrics = score.get("target_metrics") or {}
         if metrics:
             metric_rows = [
@@ -328,7 +425,27 @@ if not tasks:
 
 with st.sidebar:
     st.markdown("### Run setup")
-    template_id = st.selectbox("Task template", list(tasks), format_func=lambda key: tasks[key]["name"])
+    manifest_upload = st.file_uploader("Task manifest (JSON)", type="json", key="task_manifest")
+    uploaded_task_id = None
+    if manifest_upload is not None:
+        try:
+            uploaded_task = json.loads(manifest_upload.getvalue().decode("utf-8"))
+            if not isinstance(uploaded_task, dict) or not uploaded_task.get("id"):
+                raise ValueError("The task manifest must be a JSON object with a non-empty id.")
+            uploaded_task_id = str(uploaded_task["id"])
+            uploaded_task["_path"] = f"uploaded:{manifest_upload.name}"
+            tasks[uploaded_task_id] = uploaded_task
+            st.success(f"Loaded task: {uploaded_task.get('name') or uploaded_task_id}")
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+            st.error(f"Invalid task manifest: {exc}")
+    task_ids = list(tasks)
+    default_task_index = task_ids.index(uploaded_task_id) if uploaded_task_id in task_ids else 0
+    template_id = st.selectbox(
+        "Task template",
+        task_ids,
+        format_func=lambda key: tasks[key].get("name") or key,
+        index=default_task_index,
+    )
     ready_agents = [agent for agent, status in statuses.items() if status["ready"]]
     st.markdown("**Agents**")
     agents = []
@@ -340,6 +457,7 @@ with st.sidebar:
         )
         if selected:
             agents.append(agent_name)
+            st.caption(f"Execution mode: {statuses[agent_name]['execution_mode']}")
     unavailable = [name for name, status in statuses.items() if not status["ready"]]
     if unavailable:
         with st.expander(f"Unavailable agents ({len(unavailable)})", expanded=False):
@@ -352,7 +470,14 @@ with st.sidebar:
         timeout_seconds = st.number_input("Timeout per run (seconds)", min_value=60, max_value=3600, value=600, step=60)
         model = st.text_input("Model override", placeholder="Use agent default")
         needs_confirmation = any(not statuses[agent]["sandboxed"] for agent in agents)
-        allow_unsafe = st.checkbox("Allow unrestricted CLI tools") if needs_confirmation else True
+        allow_unsafe = (
+            st.checkbox(
+                "I understand selected Agents may run without a sandbox",
+                help="Qwen, Claude, Kimi and CodeBuddy use their unrestricted or auto-approval CLI modes. Runtime permissions differ by Agent.",
+            )
+            if needs_confirmation
+            else True
+        )
     if not ready_agents:
         st.error("No agent CLI is ready on this machine.")
 
@@ -387,45 +512,81 @@ with task_left:
 with data_right:
     with st.container(border=True):
         st.subheader("Task data")
-        upload_left, upload_right = st.columns(2)
-        with upload_left:
+        upload_train, upload_evaluation, upload_truth = st.columns(3)
+        with upload_train:
             train_upload = st.file_uploader("Training data (CSV)", type="csv")
-        with upload_right:
-            test_upload = st.file_uploader("Evaluation input or hidden truth (CSV)", type="csv")
+        with upload_evaluation:
+            evaluation_upload = st.file_uploader("Agent evaluation input (CSV)", type="csv")
+        with upload_truth:
+            truth_upload = st.file_uploader(
+                "Hidden scoring truth (CSV)",
+                type="csv",
+                help="Used only by the scorer. It is never copied into an Agent run directory.",
+            )
         try:
-            train_df, test_df = load_data(spec, train_upload, test_upload)
+            train_df, evaluation_df, ground_truth_df = load_data(
+                spec, train_upload, evaluation_upload, truth_upload
+            )
         except Exception as exc:
             st.error(f"Could not load data: {exc}")
             st.stop()
 
-        shared_columns = [column for column in test_df.columns if column in train_df.columns]
+        hidden_in_evaluation = [column for column in spec["hidden_columns"] if column in evaluation_df.columns]
+        agent_input_df = evaluation_df.drop(columns=hidden_in_evaluation)
+        shared_columns = [column for column in agent_input_df.columns if column in train_df.columns]
         target_options = list(dict.fromkeys(
             [column for column in spec["target_columns"] if column in train_df.columns]
-            + [column for column in train_df.columns if column not in test_df.columns]
+            + [column for column in train_df.columns if column not in agent_input_df.columns]
         ))
         default_targets = [column for column in spec["target_columns"] if column in target_options]
         target_columns = st.multiselect("Target columns", target_options, default=default_targets)
         identifier_options = [column for column in shared_columns if column not in target_columns]
         default_identifiers = [column for column in spec["id_columns"] if column in identifier_options]
         id_columns = st.multiselect("Identifier columns (optional)", identifier_options, default=default_identifiers)
-        hidden_columns = [column for column in spec["hidden_columns"] if column in test_df.columns]
         checks, data_ready, scoring_ready = validate_data(
-            train_df, test_df, target_columns, id_columns, spec["hidden_columns"]
+            train_df,
+            agent_input_df,
+            ground_truth_df,
+            target_columns,
+            id_columns,
+            spec["scoring_columns"],
         )
-        test_input_df = test_df.drop(columns=hidden_columns)
-        view = st.radio("Preview", ["Training data", "Agent test input"], horizontal=True)
-        preview = train_df if view == "Training data" else test_input_df
-        if view == "Agent test input":
-            st.info("Any hidden truth columns are removed before data is copied into the agent run directory.")
+        view = st.radio(
+            "Preview",
+            ["Training data", "Agent evaluation input", "Hidden truth schema"],
+            horizontal=True,
+        )
+        if view == "Training data":
+            preview = train_df.head(20)
+        elif view == "Agent evaluation input":
+            preview = agent_input_df.head(20)
+        elif ground_truth_df is not None:
+            preview = pd.DataFrame(
+                {"Column": ground_truth_df.columns, "Data type": ground_truth_df.dtypes.astype(str).values}
+            )
+        else:
+            preview = pd.DataFrame(columns=["Column", "Data type"])
+        if hidden_in_evaluation:
+            st.warning(
+                "Columns declared hidden in the task manifest were removed from the Agent input: "
+                + ", ".join(hidden_in_evaluation)
+            )
+        if view == "Hidden truth schema":
+            st.info("Only the schema is shown. Hidden truth values remain private and are passed only to the scorer.")
         a, b, c = st.columns(3)
         a.metric("Training rows", f"{len(train_df):,}")
-        b.metric("Evaluation rows", f"{len(test_df):,}")
-        c.metric("Agent input columns", len(test_input_df.columns))
-        st.dataframe(preview.head(20), hide_index=True, width="stretch", height=220)
+        b.metric("Agent evaluation rows", f"{len(agent_input_df):,}")
+        c.metric("Agent input columns", len(agent_input_df.columns))
+        st.dataframe(preview, hide_index=True, width="stretch", height=220)
         if scoring_ready:
             st.success("Agent execution and automatic scoring are ready.")
+        elif data_ready:
+            st.warning(
+                "Agent execution is ready. Automatic scoring requires a separate hidden truth CSV with: "
+                + ", ".join(dict.fromkeys(id_columns + spec["scoring_columns"]))
+            )
         else:
-            st.warning("Agent execution is ready. Automatic scoring will remain unavailable until hidden truth is supplied.")
+            st.error("The uploaded data does not yet satisfy the task execution contract.")
         with st.expander("Input contract", expanded=False):
             st.dataframe(pd.DataFrame(checks), hide_index=True, width="stretch")
 
@@ -433,7 +594,7 @@ runtime_spec = {
     **spec,
     "target_columns": target_columns,
     "id_columns": id_columns,
-    "hidden_columns": hidden_columns,
+    "scoring_columns": spec["scoring_columns"],
 }
 unavailable_agents = [agent for agent in agents if not statuses[agent]["ready"]]
 cannot_run = not agents or bool(unavailable_agents) or not prompt.strip() or not data_ready or not allow_unsafe
@@ -466,18 +627,29 @@ if run_clicked:
             "timeout_seconds": int(timeout_seconds),
             "created": datetime.now().isoformat(),
             "prompt": prompt,
+            "score_scope": (
+                "single_run_objective"
+                if runtime_spec.get("scorer") == "particle_identification_dedx"
+                else "single_run_task"
+            ),
+            "published_score_compatible": False,
+            "hidden_truth_supplied": scoring_ready,
         },
     )
-    with st.status("Running benchmark", expanded=True) as status_box:
-        for agent in agents:
-            for run_number in range(1, int(run_count) + 1):
-                st.write(f"{agent.title()} run {run_number}/{run_count}: preparing workspace")
-                run_dir = prepare_run(batch_dir, agent, run_number, train_df, test_df, hidden_columns, execution_prompt)
-                log = run_agent(agent, execution_prompt, run_dir, int(timeout_seconds), model or None)
-                if scoring_ready:
-                    score_run(run_dir, test_df, runtime_spec)
-        status_box.update(label="Benchmark completed", state="complete", expanded=False)
+    start_batch_job(
+        batch_dir=batch_dir,
+        agents=agents,
+        run_count=int(run_count),
+        train_df=train_df,
+        evaluation_df=agent_input_df,
+        ground_truth_df=ground_truth_df if scoring_ready else None,
+        prompt=execution_prompt,
+        timeout_seconds=int(timeout_seconds),
+        model=model or None,
+        task_spec=runtime_spec,
+    )
     st.session_state["selected_batch"] = str(batch_dir)
+    st.success("Benchmark queued in the background. You can refresh this page without interrupting the batch.")
 
 st.divider()
 st.subheader("Results")
@@ -492,7 +664,25 @@ if batches:
         format_func=lambda value: Path(value).name,
         index=selected_default,
     )
-    _, batch_results = load_batch(Path(selected_batch_value))
+    selected_batch_path = Path(selected_batch_value)
+    job = get_job_status(selected_batch_path)
+    if job:
+        state = job.get("state", "unknown")
+        completed_runs = int(job.get("completed") or 0)
+        total_runs = int(job.get("total") or 0)
+        if state in {"queued", "running"}:
+            st.info(f"Batch {state}: {job.get('current', '')} ({completed_runs}/{total_runs})")
+            st.progress(completed_runs / max(total_runs, 1))
+            st.caption(
+                "Refreshing or reconnecting the browser does not stop this batch. A full Streamlit server restart "
+                "does interrupt in-memory jobs."
+            )
+            st.button("Refresh batch status", key=f"refresh_{selected_batch_path.name}")
+        elif state == "failed":
+            st.error(f"Batch failed after {completed_runs}/{total_runs} runs: {job.get('error', 'Unknown error')}")
+        elif state == "completed":
+            st.success(f"Batch completed: {completed_runs}/{total_runs} runs")
+    _, batch_results = load_batch(selected_batch_path)
     render_results(batch_results)
 else:
     st.info("Run the benchmark to create the first result batch.")

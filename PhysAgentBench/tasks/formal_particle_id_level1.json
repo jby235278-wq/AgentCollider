@@ -7,6 +7,7 @@
   "test_path": "PhysAgentBench/data/Experiment2/test_input.csv",
   "target_columns": ["particle"],
   "hidden_columns": ["particle", "mass", "dedx_pred", "label"],
+  "scoring_columns": ["particle", "dedx_pred"],
   "id_columns": ["event_id"],
   "prediction_file": "test_pred.csv",
   "required_artifacts": ["script.py", "test_pred.csv", "model_summary.json"],

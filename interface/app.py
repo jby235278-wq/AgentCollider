@@ -38,6 +38,7 @@ def style_app() -> None:
           .stApp { background: #f6f8fb; color: #172033; -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
           [data-testid="stHeader"] { display: none; }
           .block-container { max-width: 1440px; padding-top: 2rem; padding-bottom: 3rem; }
+          [data-testid="stMainBlockContainer"] { overflow-x: hidden; }
           h1, h2, h3 { color: #172033 !important; letter-spacing: 0; }
           [data-testid="stMain"] [data-testid="stMarkdownContainer"] p,
           [data-testid="stMain"] [data-testid="stWidgetLabel"] p,
@@ -81,6 +82,9 @@ def style_app() -> None:
           [data-testid="stSegmentedControl"] [role="radio"][aria-checked="true"] * {
             color: #ffffff !important; -webkit-text-fill-color: #ffffff !important;
           }
+          [data-testid="stMain"] [data-testid="stSegmentedControl"] [role="radio"][aria-checked="true"] p {
+            color: #ffffff !important; -webkit-text-fill-color: #ffffff !important;
+          }
           [data-testid="stMain"] [role="radiogroup"][aria-label="Dimension group"] {
             background: transparent !important; color-scheme: light;
           }
@@ -97,6 +101,9 @@ def style_app() -> None:
           [data-testid="stMain"] [role="radiogroup"][aria-label="Dimension group"] button[role="radio"][aria-checked="true"] * {
             color: #ffffff !important; -webkit-text-fill-color: #ffffff !important;
           }
+          [data-testid="stMain"] [role="radiogroup"][aria-label="Dimension group"] [role="radio"][aria-checked="true"] p {
+            color: #ffffff !important; -webkit-text-fill-color: #ffffff !important;
+          }
           div[data-testid="stTabs"] [role="tab"], div[data-testid="stTabs"] [role="tab"] * {
             color: #334155 !important; font-weight: 700;
           }
@@ -104,6 +111,8 @@ def style_app() -> None:
           div[data-testid="stTabs"] [role="tab"][aria-selected="true"] * { color: #be123c !important; }
           [data-testid="stMain"] [data-testid="stAlert"] p { color: #172033 !important; }
           .source-note { color: #475569; font-size: .8rem; font-weight: 520; margin-top: .4rem; }
+          .study-note { background: #fff7ed; border: 1px solid #fdba74; border-left: 4px solid #c2410c; color: #7c2d12; border-radius: 6px; padding: .7rem .85rem; margin: .2rem 0 1.2rem; }
+          .metadata-line { color: #475569; font-size: .86rem; margin: .25rem 0; }
           [data-testid="stSidebar"] { background: #242731; }
           [data-testid="stSidebar"] h1, [data-testid="stSidebar"] h2, [data-testid="stSidebar"] h3,
           [data-testid="stSidebar"] p, [data-testid="stSidebar"] label,
@@ -114,6 +123,19 @@ def style_app() -> None:
           [data-testid="stSidebar"] [data-baseweb="select"] span,
           [data-testid="stSidebar"] [data-baseweb="select"] svg {
             color: #f8fafc !important; fill: #f8fafc !important; -webkit-text-fill-color: #f8fafc !important;
+          }
+          @media (max-width: 1200px) {
+            .block-container { padding-left: 1rem; padding-right: 1rem; }
+            [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] > [data-testid="stLayoutWrapper"] > [data-testid="stHorizontalBlock"] {
+              flex-wrap: wrap;
+            }
+            [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] > [data-testid="stLayoutWrapper"] > [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+              flex: 1 1 min(100%, 30rem) !important; min-width: 0 !important; width: 100% !important;
+            }
+          }
+          @media (max-width: 700px) {
+            .hero-title { font-size: 1.75rem; }
+            .block-container { padding-top: 1rem; }
           }
         </style>
         """,
@@ -174,6 +196,65 @@ def normalized_breakdown(config: dict[str, Any], breakdown: pd.DataFrame) -> pd.
     return result
 
 
+def run_uncertainty(runs: pd.DataFrame) -> pd.DataFrame:
+    if runs.empty:
+        return pd.DataFrame()
+    rows = []
+    for agent, group in runs.groupby("agent"):
+        row: dict[str, Any] = {"Agent": clean_name(agent), "Runs": len(group)}
+        for key, label in [
+            ("accuracy", "Accuracy"),
+            ("classification_score", "Classification"),
+            ("dedx_score", "dE/dx"),
+        ]:
+            values = pd.to_numeric(group.get(key), errors="coerce").dropna()
+            mean = float(values.mean()) if len(values) else float("nan")
+            ci = float(1.96 * values.std(ddof=1) / len(values) ** 0.5) if len(values) > 1 else float("nan")
+            row[f"{label} mean"] = mean
+            row[f"{label} 95% CI"] = ci
+        rows.append(row)
+    return pd.DataFrame(rows).sort_values("Classification mean", ascending=False).reset_index(drop=True)
+
+
+def score_sensitivity(config: dict[str, Any], scores: pd.DataFrame, normalized: pd.DataFrame) -> pd.DataFrame:
+    cost_dimension = next((item for item in config["dimensions"] if item["key"] == "cost_score"), None)
+    cost_weight = float(cost_dimension["weight"]) if cost_dimension else 0.0
+    cost_map = normalized.set_index("agent").get("cost_score", pd.Series(dtype=float))
+    rows = []
+    for _, row in scores.iterrows():
+        cost_score = float(cost_map.get(row.agent, 0.0))
+        without_cost = (
+            (float(row.final_score) - cost_score * cost_weight / 100) / (1 - cost_weight / 100)
+            if 0 < cost_weight < 100
+            else float(row.final_score)
+        )
+        rows.append({"agent": row.agent, "Published score": float(row.final_score), "Without cost": without_cost})
+    result = pd.DataFrame(rows)
+    result["Published rank"] = result["Published score"].rank(method="min", ascending=False).astype(int)
+    result["Without-cost rank"] = result["Without cost"].rank(method="min", ascending=False).astype(int)
+    return result.sort_values("Published rank")
+
+
+def dimension_effectiveness(config: dict[str, Any], normalized: pd.DataFrame) -> pd.DataFrame:
+    rows = []
+    for item in config["dimensions"]:
+        key = item["key"]
+        if key not in normalized:
+            continue
+        values = pd.to_numeric(normalized[key], errors="coerce").dropna()
+        spread = float(values.max() - values.min()) if len(values) else 0.0
+        rows.append(
+            {
+                "Dimension": item["label"],
+                "Track": item["track"],
+                "Weight": float(item["weight"]),
+                "Observed spread": spread,
+                "Final-score swing": spread * float(item["weight"]) / 100,
+            }
+        )
+    return pd.DataFrame(rows).sort_values("Final-score swing", ascending=False).reset_index(drop=True)
+
+
 def display_radar(config: dict[str, Any], breakdown: pd.DataFrame, agents: list[str], keys: list[str]) -> None:
     label_map = {item["key"]: item["label"] for item in config["dimensions"]}
     selected = breakdown[breakdown.agent.isin(agents)]
@@ -224,10 +305,13 @@ def render_run_records(runs: pd.DataFrame) -> None:
     visible = runs[runs.agent.isin(selected_agents)].copy()
     if "level" in visible:
         visible = visible[pd.to_numeric(visible.level, errors="coerce").isin(selected_levels)]
-    columns = [
+    view = st.segmented_control("Run table", ["Summary", "Full details"], default="Summary", selection_mode="single")
+    summary_columns = ["agent", "level", "rep", "ver", "classification_score", "dedx_score", "accuracy"]
+    detail_columns = [
         "agent", "level", "rep", "run", "ver", "classification_score", "dedx_score",
         "physics_score", "self_assessment_score", "accuracy", "macro_f1", "elapsed", "cost_cny",
     ]
+    columns = summary_columns if view == "Summary" else detail_columns
     visible = visible[[column for column in columns if column in visible]].sort_values(["agent", "level", "rep"])
     names = {
         "agent": "Agent", "level": "Prompt level", "rep": "Repeat", "run": "Run", "ver": "Valid",
@@ -279,22 +363,32 @@ st.markdown(
     unsafe_allow_html=True,
 )
 st.markdown(f'<div class="task-summary">{config["description"]}</div>', unsafe_allow_html=True)
+st.markdown(
+    '<div class="study-note"><strong>Exploratory evidence.</strong> This release evaluates one formal task. '
+    'Scores and ranks describe this protocol only and should not be read as a general Agent capability ranking.</div>',
+    unsafe_allow_html=True,
+)
 
 top_agent = scores.iloc[0]
-mean_score = float(scores.final_score.mean())
 elapsed = pd.to_numeric(runs.get("elapsed"), errors="coerce") if not runs.empty else pd.Series(dtype=float)
-fastest_index = elapsed.idxmin() if elapsed.notna().any() else None
-metric_1, metric_2, metric_3, metric_4 = st.columns(4)
-metric_1.metric("Leading agent", clean_name(top_agent.agent), f"{top_agent.final_score:.2f} score")
-metric_2.metric("Mean score", f"{mean_score:.2f}", "across ranked agents")
-metric_3.metric("Recorded runs", len(runs), f"{len(agents)} agents")
-if fastest_index is not None:
-    fastest = runs.loc[fastest_index]
-    metric_4.metric("Fastest completed run", f"{float(fastest.elapsed):.1f}s", clean_name(fastest.agent))
-else:
-    metric_4.metric("Fastest completed run", "N/A")
+valid_runs = int(pd.Series(runs.get("ver", False)).fillna(False).astype(bool).sum()) if not runs.empty else 0
+uncertainty = run_uncertainty(runs)
+top_uncertainty = uncertainty[uncertainty["Agent"] == clean_name(top_agent.agent)] if not uncertainty.empty else pd.DataFrame()
+top_ci = float(top_uncertainty.iloc[0]["Classification 95% CI"]) if not top_uncertainty.empty else float("nan")
+metric_left, metric_right = st.columns(2)
+metric_left.metric("Composite leader", clean_name(top_agent.agent))
+metric_right.metric("Published score", f"{float(top_agent.final_score):.2f} / 100")
+metric_left_2, metric_right_2 = st.columns(2)
+metric_left_2.metric("Recorded valid runs", f"{valid_runs} / {len(runs)}")
+metric_right_2.metric(
+    "Leader classification uncertainty",
+    f"±{top_ci:.2f}" if pd.notna(top_ci) else "N/A",
+    help="95% confidence interval across recorded runs only; it does not include test-sample uncertainty.",
+)
 
-tab_leaderboard, tab_scores, tab_runs = st.tabs(["Leaderboard", "Score analysis", "Run records"])
+tab_leaderboard, tab_scores, tab_reliability, tab_runs, tab_method = st.tabs(
+    ["Leaderboard", "Dimensions", "Reliability", "Run records", "Methodology"]
+)
 
 with tab_leaderboard:
     left, right = st.columns([2.1, 1], gap="large")
@@ -304,7 +398,7 @@ with tab_leaderboard:
         table["agent"] = table.agent.map(clean_name)
         table = table.rename(columns={"rank": "Rank", "agent": "Agent", "final_score": "Overall score"})
         st.dataframe(table, hide_index=True, width="stretch", column_config={"Overall score": st.column_config.NumberColumn(format="%.2f / 100")})
-        st.markdown('<div class="source-note">Overall score combines the Objective track (70%) and AI-judge track (30%).</div>', unsafe_allow_html=True)
+        st.markdown('<div class="source-note">Composite score combines the Objective track (70%) and AI-judge track (30%). Rank sensitivity is reported separately.</div>', unsafe_allow_html=True)
     with right:
         st.subheader("Score distribution")
         chart_scores = scores.sort_values("final_score").copy()
@@ -331,7 +425,7 @@ with tab_scores:
     if not selected_agents:
         st.info("Select at least one agent to inspect scoring details.")
     else:
-        dimension_group = st.segmented_control("Dimension group", ["All dimensions", "Objective", "AI judge"], default="All dimensions", selection_mode="single")
+        dimension_group = st.segmented_control("Dimension group", ["Objective", "AI judge", "All dimensions"], default="Objective", selection_mode="single")
         keys = [
             item["key"]
             for item in config["dimensions"]
@@ -358,5 +452,119 @@ with tab_scores:
         figure.update_yaxes(tickfont={"color": "#172033", "size": 14}, automargin=True)
         st.plotly_chart(figure, width="stretch", config={"displayModeBar": False, "responsive": True})
 
+with tab_reliability:
+    st.subheader("Run-level uncertainty")
+    if uncertainty.empty:
+        st.info("Per-run results are required for uncertainty analysis.")
+    else:
+        st.dataframe(
+            uncertainty,
+            hide_index=True,
+            width="stretch",
+            column_config={
+                column: st.column_config.NumberColumn(format="%.3f")
+                for column in uncertainty.columns
+                if column not in {"Agent", "Runs"}
+            },
+        )
+        st.markdown('<div class="source-note">Intervals measure variation across repeated runs only. They do not include uncertainty from resampling evaluation events.</div>', unsafe_allow_html=True)
+
+    st.subheader("Composite-score sensitivity")
+    sensitivity = score_sensitivity(config, scores, normalized)
+    sensitivity_display = sensitivity.copy()
+    sensitivity_display["Agent"] = sensitivity_display.pop("agent").map(clean_name)
+    sensitivity_display = sensitivity_display[
+        ["Agent", "Published rank", "Published score", "Without-cost rank", "Without cost"]
+    ]
+    st.dataframe(
+        sensitivity_display,
+        hide_index=True,
+        width="stretch",
+        column_config={
+            "Published score": st.column_config.NumberColumn(format="%.2f / 100"),
+            "Without cost": st.column_config.NumberColumn(format="%.2f / 100"),
+        },
+    )
+    st.markdown('<div class="source-note">Without-cost scores remove the 10% cost contribution and re-normalize the remaining dimensions to 100.</div>', unsafe_allow_html=True)
+
+    if not runs.empty and "cost_cny" in runs:
+        cost_mean = runs.groupby("agent", as_index=False)["cost_cny"].mean()
+        quality_cost = sensitivity.merge(cost_mean, on="agent", how="left")
+        quality_cost["Agent"] = quality_cost.agent.map(clean_name)
+        figure = px.scatter(
+            quality_cost,
+            x="cost_cny",
+            y="Without cost",
+            text="Agent",
+            color="Agent",
+            color_discrete_sequence=COLORS,
+            labels={"cost_cny": "Mean recorded cost (CNY / run)", "Without cost": "Scientific score excluding cost"},
+        )
+        figure.update_traces(marker={"size": 14}, textposition="top center")
+        figure.update_layout(height=430, showlegend=False, paper_bgcolor="white", plot_bgcolor="white", margin={"l": 10, "r": 20, "t": 30, "b": 20}, font={"family": "Arial, sans-serif", "color": "#172033"})
+        figure.update_xaxes(gridcolor="#d7dee8")
+        figure.update_yaxes(range=[0, 100], gridcolor="#d7dee8")
+        st.plotly_chart(figure, width="stretch", config={"displayModeBar": False, "responsive": True})
+
+    st.subheader("Prompt-level trend")
+    metric_options = {
+        "Classification score": "classification_score",
+        "dE/dx score": "dedx_score",
+        "Accuracy": "accuracy",
+        "Recorded cost": "cost_cny",
+    }
+    selected_metric = st.selectbox("Metric", list(metric_options))
+    metric_key = metric_options[selected_metric]
+    if not runs.empty and metric_key in runs:
+        prompt_data = runs.groupby(["agent", "level"], as_index=False)[metric_key].mean()
+        prompt_data["Agent"] = prompt_data.agent.map(clean_name)
+        figure = px.line(prompt_data, x="level", y=metric_key, color="Agent", markers=True, color_discrete_sequence=COLORS)
+        figure.update_layout(height=430, xaxis_title="Prompt level", yaxis_title=selected_metric, legend_title=None, paper_bgcolor="white", plot_bgcolor="white", margin={"l": 10, "r": 20, "t": 20, "b": 20}, font={"family": "Arial, sans-serif", "color": "#172033"})
+        figure.update_xaxes(tickmode="array", tickvals=sorted(prompt_data.level.unique()), gridcolor="#d7dee8")
+        figure.update_yaxes(gridcolor="#d7dee8")
+        st.plotly_chart(figure, width="stretch", config={"displayModeBar": False, "responsive": True})
+
+    st.subheader("Observed dimension influence")
+    influence = dimension_effectiveness(config, normalized)
+    st.dataframe(
+        influence,
+        hide_index=True,
+        width="stretch",
+        column_config={
+            "Weight": st.column_config.NumberColumn(format="%.0f%%"),
+            "Observed spread": st.column_config.NumberColumn(format="%.2f"),
+            "Final-score swing": st.column_config.NumberColumn(format="%.2f points"),
+        },
+    )
+
 with tab_runs:
     render_run_records(runs)
+
+with tab_method:
+    st.subheader("Release metadata")
+    metadata = pd.DataFrame(
+        [
+            {"Field": "Status", "Value": str(config.get("status", "Not recorded"))},
+            {"Field": "Version", "Value": str(config.get("version", "Not recorded"))},
+            {"Field": "Evaluation period", "Value": str(config.get("evaluation_period", "Not recorded"))},
+            {"Field": "Protocol", "Value": f'{config.get("prompt_levels", "?")} prompt levels × {config.get("repeats_per_level", "?")} repeats'},
+        ]
+    )
+    st.dataframe(metadata, hide_index=True, width="stretch")
+
+    dataset = config.get("dataset") or {}
+    if dataset:
+        st.subheader("Dataset")
+        dataset_rows = [{"Field": clean_name(key), "Value": str(value)} for key, value in dataset.items()]
+        st.dataframe(pd.DataFrame(dataset_rows), hide_index=True, width="stretch")
+
+    configured_agents = config.get("agents") or []
+    if configured_agents:
+        st.subheader("Agent and model records")
+        agent_table = pd.DataFrame(configured_agents).rename(columns={"name": "Agent", "model": "Model record"})
+        agent_table["Agent"] = agent_table["Agent"].map(clean_name)
+        st.dataframe(agent_table, hide_index=True, width="stretch")
+
+    st.subheader("Known limitations")
+    for limitation in config.get("limitations", []):
+        st.markdown(f"- {limitation}")

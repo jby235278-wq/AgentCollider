@@ -2,10 +2,34 @@
   "id": "Experiment2",
   "name": "Particle Identification via dE/dx",
   "category": "Physics agent benchmark",
+  "status": "Exploratory formal study",
+  "version": "1.0",
+  "evaluation_period": "July 2026",
   "description": "Estimate per-event energy loss from repeated detector measurements and classify the particle species.",
   "task_type": "Classification and physical estimation",
   "prompt_levels": 3,
   "repeats_per_level": 3,
+  "dataset": {
+    "source": "100,000-event particle-detector dE/dx sample",
+    "training_rows": 5000,
+    "evaluation_rows": 1500,
+    "classes": 5,
+    "missing_hits": "approximately 12% injected",
+    "missing_momentum": "approximately 4% injected"
+  },
+  "agents": [
+    {"name": "qwen", "model": "qwen3-coder-plus"},
+    {"name": "codex", "model": "gpt-5.3-codex"},
+    {"name": "codebuddy", "model": "GLM-5.2"},
+    {"name": "claude", "model": "Model not pinned in released artifacts"}
+  ],
+  "limitations": [
+    "This release contains one formal physics task and does not support general capability claims.",
+    "Recorded result files include successful reruns; first-attempt failure rates are not recoverable from the published aggregates.",
+    "The dE/dx reference target required an inferred truncation convention that differed from the dataset description.",
+    "The AI-judge track uses one judge model and its rubric was revised during analysis.",
+    "Composite ranking is sensitive to the relative cost dimension; removing cost reverses the top two agents."
+  ],
   "dimensions": [
     {"key": "classification_score", "label": "Classification quality", "track": "Objective", "weight": 20, "raw_max": 100, "raw_scale": "0-100", "description": "Chance-corrected macro-F1 against hidden species labels"},
     {"key": "dedx_score", "label": "dE/dx estimation", "track": "Objective", "weight": 20, "raw_max": 100, "raw_scale": "0-100", "description": "Relative RMSE against hidden dE/dx truth and the physical noise floor"},

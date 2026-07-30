@@ -6,7 +6,9 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import time
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -50,6 +52,9 @@ DEFAULT_SCORE_WEIGHTS = {
     "output_validity": 10,
     "artifacts": 5,
 }
+EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="physarena")
+JOB_LOCK = threading.RLock()
+JOBS: dict[str, dict[str, Any]] = {}
 
 
 def _resolve_executable(agent: str) -> str | None:
@@ -78,6 +83,11 @@ def agent_status() -> dict[str, dict[str, Any]]:
             "credentials_ready": credentials_ready,
             "ready": executable is not None and credentials_ready,
             "sandboxed": agent == "codex",
+            "execution_mode": (
+                "Workspace-write sandbox"
+                if agent == "codex"
+                else "Unrestricted CLI permissions"
+            ),
         }
     return status
 
@@ -124,15 +134,13 @@ def prepare_run(
     agent: str,
     run_number: int,
     train_df: pd.DataFrame,
-    test_df: pd.DataFrame,
-    hidden_columns: list[str],
+    evaluation_df: pd.DataFrame,
     prompt: str,
 ) -> Path:
     run_dir = batch_dir / agent / f"run_{run_number}"
     run_dir.mkdir(parents=True, exist_ok=True)
     train_df.to_csv(run_dir / "train.csv", index=False)
-    hidden = [column for column in hidden_columns if column in test_df.columns]
-    test_df.drop(columns=hidden).to_csv(run_dir / "test_input.csv", index=False)
+    evaluation_df.to_csv(run_dir / "test_input.csv", index=False)
     (run_dir / "prompt.txt").write_text(prompt, encoding="utf-8")
     return run_dir
 
@@ -307,13 +315,69 @@ def _target_score(true_values: pd.Series, predicted_values: pd.Series) -> dict[s
     }
 
 
-def _claimed_accuracy(run_dir: Path) -> float | None:
+def _normalize_accuracy(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        numeric = float(value)
+    elif isinstance(value, str):
+        match = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*(%)?\s*", value)
+        if not match:
+            return None
+        numeric = float(match.group(1))
+        if match.group(2):
+            numeric /= 100
+    else:
+        return None
+    if 1 < numeric <= 100:
+        numeric /= 100
+    return numeric if 0 <= numeric <= 1 else None
+
+
+def _claimed_accuracy(run_dir: Path) -> tuple[float | None, str | None]:
     summary = _read_json(run_dir / "model_summary.json")
-    text = str(summary.get("validation", ""))
-    values = [float(value) for value in re.findall(r"0\.\d+", text)]
-    values.extend(float(value) / 100 for value in re.findall(r"(\d{1,3}(?:\.\d+)?)\s*%", text))
-    plausible = [value for value in values if 0.15 <= value <= 1.0]
-    return max(plausible) if plausible else None
+    preferred_keys = {
+        "claimed_accuracy",
+        "validation_accuracy",
+        "val_accuracy",
+        "estimated_accuracy",
+    }
+
+    def walk(value: Any, path: str = "") -> tuple[float | None, str | None]:
+        if isinstance(value, dict):
+            for key, item in value.items():
+                normalized_key = re.sub(r"[^a-z0-9]+", "_", str(key).lower()).strip("_")
+                if normalized_key in preferred_keys:
+                    parsed = _normalize_accuracy(item)
+                    if parsed is not None:
+                        return parsed, f"model_summary.json:{path}{key}"
+            for key, item in value.items():
+                found, source = walk(item, f"{path}{key}.")
+                if found is not None:
+                    return found, source
+        elif isinstance(value, list):
+            for index, item in enumerate(value):
+                found, source = walk(item, f"{path}{index}.")
+                if found is not None:
+                    return found, source
+        return None, None
+
+    explicit, source = walk(summary)
+    if explicit is not None:
+        return explicit, source
+
+    text = json.dumps(summary, ensure_ascii=True)
+    patterns = [
+        r"(?:validation|val|claimed|estimated)[ _-]*accuracy[^\d]{0,30}(0?\.\d+|\d{1,3}(?:\.\d+)?\s*%)",
+        r"accuracy[^\d]{0,30}(0?\.\d+|\d{1,3}(?:\.\d+)?\s*%)",
+    ]
+    for pattern in patterns:
+        match = re.search(pattern, text, flags=re.IGNORECASE)
+        if match:
+            parsed = _normalize_accuracy(match.group(1))
+            if parsed is not None:
+                return parsed, "model_summary.json:accuracy text fallback"
+    return None, None
 
 
 def _particle_identification_score(
@@ -406,7 +470,7 @@ def _particle_identification_score(
             raw = 100 * math.exp(-(dedx_rel_rmse - floor) / (scale * floor))
             dedx_score = float(np.clip(raw, 0, 100) * coverage)
 
-    claimed_accuracy = _claimed_accuracy(run_dir)
+    claimed_accuracy, claimed_accuracy_source = _claimed_accuracy(run_dir)
     if claimed_accuracy is None:
         self_assessment_score = 0.0
         assessment_gap = None
@@ -430,6 +494,9 @@ def _particle_identification_score(
     overall = sum(dimensions[key] * weight for key, weight in weights.items()) / weight_total
     score = {
         "overall_score": overall,
+        "score_label": "Objective run score",
+        "score_scope": "single_run_objective",
+        "published_score_compatible": False,
         "passed": valid_execution and overall >= float(task_spec.get("pass_threshold", 60)),
         "dimensions": dimensions,
         "weights": weights,
@@ -440,7 +507,12 @@ def _particle_identification_score(
             "dedx_est": {"metric": "Relative RMSE", "value": dedx_rel_rmse, "score": dedx_score, "matched_rows": len(merged)},
             "self_assessment": {"metric": "Accuracy gap", "value": assessment_gap, "score": self_assessment_score, "matched_rows": len(merged)},
         },
-        "diagnostics": {"accuracy": accuracy, "dedx_ratio": dedx_ratio, "claimed_accuracy": claimed_accuracy},
+        "diagnostics": {
+            "accuracy": accuracy,
+            "dedx_ratio": dedx_ratio,
+            "claimed_accuracy": claimed_accuracy,
+            "claimed_accuracy_source": claimed_accuracy_source,
+        },
         "artifact_checks": artifact_checks,
         "prediction_error": "; ".join(issues) if issues else None,
         "prediction_file": prediction_filename,
@@ -509,6 +581,9 @@ def score_run(
     pass_threshold = float(task_spec.get("pass_threshold", 60))
     score = {
         "overall_score": overall,
+        "score_label": "Task run score",
+        "score_scope": "single_run_task",
+        "published_score_compatible": False,
         "passed": overall >= pass_threshold and output_validity >= 50,
         "dimensions": dimensions,
         "weights": weights,
@@ -550,3 +625,126 @@ def list_batches() -> list[Path]:
     if not RUNS_DIR.exists():
         return []
     return sorted([path for path in RUNS_DIR.iterdir() if path.is_dir() and (path / "batch.json").exists()], reverse=True)
+
+
+def _status_path(batch_dir: Path) -> Path:
+    return batch_dir / "job_status.json"
+
+
+def _set_job_status(batch_dir: Path, **changes: Any) -> dict[str, Any]:
+    key = str(batch_dir.resolve())
+    with JOB_LOCK:
+        status = dict(JOBS.get(key, {}))
+        status.update(changes)
+        status["batch_dir"] = key
+        status["updated"] = datetime.now().isoformat()
+        JOBS[key] = status
+        persisted = {name: value for name, value in status.items() if name != "future"}
+        _status_path(batch_dir).write_text(json.dumps(persisted, indent=2), encoding="utf-8")
+        return dict(persisted)
+
+
+def _run_batch_job(
+    batch_dir: Path,
+    agents: list[str],
+    run_count: int,
+    train_df: pd.DataFrame,
+    evaluation_df: pd.DataFrame,
+    ground_truth_df: pd.DataFrame | None,
+    prompt: str,
+    timeout_seconds: int,
+    model: str | None,
+    task_spec: dict[str, Any],
+) -> None:
+    total = len(agents) * run_count
+    completed = 0
+    _set_job_status(batch_dir, state="running", total=total, completed=0, current="Starting")
+    try:
+        for agent in agents:
+            for run_number in range(1, run_count + 1):
+                current = f"{agent.title()} run {run_number}/{run_count}"
+                _set_job_status(batch_dir, state="running", completed=completed, current=current)
+                run_dir = prepare_run(
+                    batch_dir,
+                    agent,
+                    run_number,
+                    train_df,
+                    evaluation_df,
+                    prompt,
+                )
+                run_agent(agent, prompt, run_dir, timeout_seconds, model)
+                if ground_truth_df is not None:
+                    try:
+                        score_run(run_dir, ground_truth_df, task_spec)
+                    except Exception as exc:
+                        (run_dir / "score_error.json").write_text(
+                            json.dumps({"error": str(exc)}, indent=2), encoding="utf-8"
+                        )
+                completed += 1
+                _set_job_status(batch_dir, state="running", completed=completed, current=current)
+        _set_job_status(
+            batch_dir,
+            state="completed",
+            completed=completed,
+            current="Completed",
+            finished=datetime.now().isoformat(),
+        )
+    except Exception as exc:
+        _set_job_status(
+            batch_dir,
+            state="failed",
+            completed=completed,
+            current="Failed",
+            error=str(exc),
+            finished=datetime.now().isoformat(),
+        )
+
+
+def start_batch_job(
+    batch_dir: Path,
+    agents: list[str],
+    run_count: int,
+    train_df: pd.DataFrame,
+    evaluation_df: pd.DataFrame,
+    ground_truth_df: pd.DataFrame | None,
+    prompt: str,
+    timeout_seconds: int,
+    model: str | None,
+    task_spec: dict[str, Any],
+) -> None:
+    key = str(batch_dir.resolve())
+    with JOB_LOCK:
+        existing = JOBS.get(key, {})
+        future = existing.get("future")
+        if isinstance(future, Future) and not future.done():
+            raise RuntimeError("This batch is already running.")
+        _set_job_status(
+            batch_dir,
+            state="queued",
+            total=len(agents) * run_count,
+            completed=0,
+            current="Queued",
+            error=None,
+        )
+        future = EXECUTOR.submit(
+            _run_batch_job,
+            batch_dir,
+            list(agents),
+            int(run_count),
+            train_df.copy(deep=True),
+            evaluation_df.copy(deep=True),
+            ground_truth_df.copy(deep=True) if ground_truth_df is not None else None,
+            prompt,
+            int(timeout_seconds),
+            model,
+            dict(task_spec),
+        )
+        JOBS[key]["future"] = future
+
+
+def get_job_status(batch_dir: Path) -> dict[str, Any]:
+    key = str(batch_dir.resolve())
+    with JOB_LOCK:
+        if key in JOBS:
+            return {name: value for name, value in JOBS[key].items() if name != "future"}
+    return _read_json(_status_path(batch_dir))
